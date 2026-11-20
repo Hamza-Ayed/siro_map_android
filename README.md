@@ -30,7 +30,7 @@ In your app module `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Hamza-Ayed:siro_map_android:v1.0.0")
+    implementation("com.github.Hamza-Ayed:siro_map_android:v1.2.0")
 }
 ```
 
@@ -123,3 +123,16 @@ lifecycleScope.launch {
 
 ## License
 MIT License. © 2026 Siro Platform.
+
+## Voice guidance (1.2.0)
+
+The AAR ships the recorded Arabic voice packs (Salma and Ahmed, 237 clips each, no network needed).
+
+```kotlin
+val voice = SiroNavVoice(context, SiroNavVoiceGender.FEMALE)
+// step: RouteStep from SiroRoutingService; followUp: a maneuver within ~100 m after it, or null
+voice.announce(step, distanceMeters = 180.0, followUp = nextStep)
+voice.stop()
+```
+
+Tunnel/bridge steps (`RouteStep.envNext`) play "keep left and enter the tunnel"; in Egypt and Saudi Arabia the bridge is "كوبري" (`envVariant`).

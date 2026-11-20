@@ -18,7 +18,11 @@ data class RouteStep(
     val distanceMeters: Double,
     val durationSeconds: Double,
     val maneuverSign: Int,
-    val inclinePercentage: Double = 0.0
+    val inclinePercentage: Double = 0.0,
+    /** `tunnel` or `bridge` when this maneuver leads into one (server `env_next`). */
+    val envNext: String? = null,
+    /** `kobri` when the bridge is called "كوبري" in this country (Egypt, Saudi Arabia). */
+    val envVariant: String? = null
 )
 
 data class CommercialRoute(
@@ -100,7 +104,9 @@ class SiroRoutingService {
                         instructionAr = inst.optString("text", ""),
                         distanceMeters = inst.optDouble("distance", 0.0),
                         durationSeconds = inst.optDouble("time", 0.0) / 1000.0,
-                        maneuverSign = inst.optInt("sign", 0)
+                        maneuverSign = inst.optInt("sign", 0),
+                        envNext = inst.optString("env_next", "").ifEmpty { null },
+                        envVariant = inst.optString("env_variant", "").ifEmpty { null }
                     )
                 )
             }
