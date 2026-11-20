@@ -33,21 +33,40 @@ data class GeocodingPlace(
 class SiroGeocodingService {
 
     /**
-     * Search for places, addresses, and landmarks by query string.
+     * Search for places, addresses, and landmarks by query string with Google-compatible filters.
+     * [country] limits search to a specific country (e.g. "SA", "JO", "EG", "SY").
+     * [proximity] biases results around given coordinates.
+     * [radius] search radius in meters around proximity point.
+     * [language] preferred response language ("ar" or "en").
+     * [limit] result count (1 to 10, strictly capped at 10 to resist scraping).
      */
     suspend fun search(
         query: String,
+        country: String? = null,
         proximity: LatLng? = null,
+        radius: Int? = null,
+        language: String? = null,
         limit: Int = 10
     ): List<GeocodingPlace> = withContext(Dispatchers.IO) {
         try {
+            val clampedLimit = limit.coerceIn(1, 10)
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            var urlString = "${SiroMaps.baseUrl}/api/geocoding/search?q=$encodedQuery&limit=$limit"
+            val sb = StringBuilder("${SiroMaps.baseUrl}/api/geocoding/search?q=$encodedQuery&input=$encodedQuery&limit=$clampedLimit")
+            if (country != null && country.isNotEmpty()) {
+                val encCountry = URLEncoder.encode(country, "UTF-8")
+                sb.append("&country=$encCountry&components=country:${country.lowercase()}")
+            }
             if (proximity != null) {
-                urlString += "&lat=${proximity.latitude}&lng=${proximity.longitude}"
+                sb.append("&lat=${proximity.latitude}&lng=${proximity.longitude}&location=${proximity.latitude},${proximity.longitude}")
+            }
+            if (radius != null && radius > 0) {
+                sb.append("&radius=$radius")
+            }
+            if (language != null && language.isNotEmpty()) {
+                sb.append("&language=${URLEncoder.encode(language, "UTF-8")}")
             }
 
-            val url = URL(urlString)
+            val url = URL(sb.toString())
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
