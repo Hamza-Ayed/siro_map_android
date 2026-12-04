@@ -1,6 +1,6 @@
 plugins {
     id("com.android.library") version "8.3.2"
-    id("org.jetbrains.kotlin.android") version "1.9.23"
+    id("org.jetbrains.kotlin.android") version "2.2.10"
     `maven-publish`
 }
 
@@ -9,7 +9,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        minSdk = 21
+        minSdk = 23
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
@@ -40,6 +40,10 @@ android {
 }
 
 dependencies {
+    // Siro native engine (MapLibre Native fork with 3D terrain), the same engine as siro_gl.
+    // Replaces the old WebView + unpkg MapLibre JS. Needs Android API 23.
+    api("io.github.hamza-ayed.siro:siro-native-android-opengl:13.8.0-siro.1")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 
@@ -54,7 +58,7 @@ afterEvaluate {
                 from(components["release"])
                 groupId = "com.github.Hamza-Ayed"
                 artifactId = "siro_map_android"
-                version = "1.2.1"
+                version = "1.3.0"
 
                 pom {
                     name.set("Siro Maps Android SDK")
