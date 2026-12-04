@@ -109,7 +109,19 @@ class SiroTelemetryService private constructor() {
         get() = buffer.size
 
     /**
+     * يبدأ التتبع بمعرّف التثبيت المحفوظ في التطبيق، فيبقى السائق نفسه بين مرات التشغيل.
+     * هذا ما يستعمله SiroMaps.initialize؛ وهو الطريق الصحيح لمن يبدأ التتبع مباشرة.
+     */
+    fun startTracking(
+        context: Context,
+        consentGranted: Boolean = true,
+        uploadIntervalSeconds: Long = DEFAULT_UPLOAD_INTERVAL_SECONDS
+    ) = startTracking(loadOrCreateInstallId(context.applicationContext), consentGranted, uploadIntervalSeconds)
+
+    /**
      * يبدأ جلسة التتبع الدورية تلقائياً وإجبارياً.
+     * بلا [installId] وبلا جلسة سابقة يُولَّد معرّف لهذا التشغيل فقط (لا Context لحفظه)، فيظهر
+     * السائق جديداً في كل تشغيل: استعمل startTracking(context) بدلاً من ذلك.
      */
     fun startTracking(
         installId: String = "",

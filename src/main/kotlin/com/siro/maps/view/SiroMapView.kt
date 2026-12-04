@@ -121,7 +121,15 @@ class SiroMapView @JvmOverloads constructor(
                         zoom: $initialZoom,
                         pitch: $initialPitch,
                         bearing: $initialBearing,
-                        attributionControl: false
+                        attributionControl: false,
+                        // بوابة البلاطات ترفض طلب WebView بلا مفتاح (401) لطبقات الأماكن، فنضيفه لنطاقاتنا فقط
+                        transformRequest: function (url) {
+                            var k = ${org.json.JSONObject.quote(SiroMaps.apiKey)};
+                            if (k && /^https:\/\/[^\/]*intaleqapp\.com\//.test(url) && !/[?&](key|api_key)=/.test(url)) {
+                                return { url: url + (url.indexOf('?') >= 0 ? '&' : '?') + 'key=' + encodeURIComponent(k) };
+                            }
+                            return { url: url };
+                        }
                     });
 
                     var activeMarkers = {};

@@ -73,17 +73,22 @@ class SiroRoutingService {
         return@withContext null
     }
 
+    /**
+     * رد /api/maps/route مسطّح: distance (م)، duration (ث)، points (خط مرمّز بدقة 1e5)، instructions[].
+     * الشكل القديم paths[0] (GraphHopper الخام) ما زال مقبولاً للتوافق. قبل 2026-12-04 كان المحلل يقرأ paths فقط
+     * فيرمي "No path returned" مع كل رد من الخادم الحالي.
+     */
     private fun parseRouteResponse(jsonString: String): CommercialRoute {
         val root = JSONObject(jsonString)
-        val paths = root.getJSONArray("paths")
-        if (paths.length() == 0) throw IllegalStateException("No path returned")
+        val legacy = root.optJSONArray("paths")
+        val path = if (legacy != null && legacy.length() > 0) legacy.getJSONObject(0) else root
+        if (!path.has("points")) throw IllegalStateException("No route returned")
 
-        val path = paths.getJSONObject(0)
         val distance = path.optDouble("distance", 0.0)
-        val timeMs = path.optDouble("time", 0.0)
+        val durationSeconds = if (path.has("duration")) path.optDouble("duration", 0.0) else path.optDouble("time", 0.0) / 1000.0
 
-        // Coordinates
         val coords = mutableListOf<LatLng>()
+        val encoded = path.optString("points", "")
         val pointsObj = path.optJSONObject("points")
         if (pointsObj != null && pointsObj.has("coordinates")) {
             val arr = pointsObj.getJSONArray("coordinates")
@@ -91,9 +96,10 @@ class SiroRoutingService {
                 val c = arr.getJSONArray(i)
                 coords.add(LatLng(c.getDouble(1), c.getDouble(0)))
             }
+        } else if (encoded.isNotEmpty()) {
+            coords.addAll(decodePolyline(encoded))
         }
 
-        // Steps
         val steps = mutableListOf<RouteStep>()
         val instrs = path.optJSONArray("instructions")
         if (instrs != null) {
@@ -116,7 +122,29 @@ class SiroRoutingService {
             coordinates = coords,
             steps = steps,
             totalDistanceMeters = distance,
-            totalDurationSeconds = timeMs / 1000.0
+            totalDurationSeconds = durationSeconds
         )
+    }
+
+    companion object {
+        /** فك خط Google المرمّز (precision 1e5) إلى نقاط. */
+        fun decodePolyline(encoded: String): List<LatLng> {
+            val out = ArrayList<LatLng>(encoded.length / 4)
+            var index = 0
+            var lat = 0
+            var lng = 0
+            while (index < encoded.length) {
+                var result = 0
+                var shift = 0
+                var b: Int
+                do { b = encoded[index++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && index < encoded.length)
+                lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+                result = 0; shift = 0
+                do { b = encoded[index++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && index < encoded.length)
+                lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+                out.add(LatLng(lat / 1e5, lng / 1e5))
+            }
+            return out
+        }
     }
 }
