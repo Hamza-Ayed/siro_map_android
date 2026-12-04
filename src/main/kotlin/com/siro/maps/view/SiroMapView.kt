@@ -1,34 +1,53 @@
 /**
- * وظيفة الملف: واجهة عرض الخريطة SiroMapView لنظام Android (Kotlin) تدعم العرض ثنائي وثلاثي الأبعاد (2D & 3D).
+ * وظيفة الملف: واجهة عرض الخريطة SiroMapView لنظام Android (Kotlin).
+ *
+ * تعرض الخريطة بمحرك Siro الأصلي (MapLibre Native fork مع التضاريس ثلاثية الأبعاد) عبر
+ * org.maplibre.android.maps.MapView، لا عبر WebView ولا عبر مكتبة MapLibre JS من unpkg.
+ * الواجهة العامة نفسها كما كانت (getMapAsync, setStyle, set3DMode, animateCamera, addMarker ...).
  */
 package com.siro.maps.view
 
-import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.os.Bundle
 import android.util.AttributeSet
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.siro.maps.SiroMapController
 import com.siro.maps.SiroMaps
 import com.siro.maps.camera.CameraPosition
 import com.siro.maps.model.LatLng
+import com.siro.maps.service.SiroTelemetryService
 import com.siro.maps.styles.SiroMapType
 import com.siro.maps.styles.SiroStyles
-import org.json.JSONObject
+import okhttp3.OkHttpClient
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.Style
+import org.maplibre.android.module.http.HttpRequestUtil
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Point
 
 interface OnMapReadyCallback {
     fun onMapReady(controller: SiroMapController)
 }
 
 /**
- * High-performance Android Map View for Siro Maps.
- * Supports 2D vector tiles, 3D terrain elevation mesh, 3D building extrusions, and camera pitch.
- * Compatible with Google Maps SDK MapView API conventions.
+ * Siro map view on the Siro native engine.
+ *
+ * Lifecycle: the host activity or fragment must forward [onStart], [onResume], [onPause],
+ * [onStop] and [onDestroy] (the view starts itself in its constructor). Without [onPause] and
+ * [onDestroy] the engine keeps rendering in the background.
+ *
+ * Markers are drawn as symbols with their title as a label. Before 1.3.0 the title was a popup.
  */
 class SiroMapView @JvmOverloads constructor(
     context: Context,
@@ -37,224 +56,162 @@ class SiroMapView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     val controller: SiroMapController = SiroMapController()
-    private val webView: WebView = WebView(context)
-    private var isMapLoaded = false
-    private val pendingCallbacks = mutableListOf<(SiroMapController) -> Unit>()
+
+    private val engineView: org.maplibre.android.maps.MapView
+    private var engine: MapLibreMap? = null
+    private var styleLoaded = false
+    private var currentStyle: String = SiroStyles.TERRAIN
+
+    private val readyCallbacks = mutableListOf<(SiroMapController) -> Unit>()
+    private val whenReady = mutableListOf<(MapLibreMap) -> Unit>()
+    private val markers = LinkedHashMap<String, Pair<LatLng, String?>>()
 
     var is3DEnabled: Boolean = false
         private set
 
     init {
         setBackgroundColor(Color.parseColor("#101014"))
-        setupWebView()
+        MapLibre.getInstance(context.applicationContext)
+        SiroNetwork.install()
+
+        engineView = org.maplibre.android.maps.MapView(context)
+        addView(engineView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        engineView.onCreate(null)
+        engineView.onStart()
+        engineView.onResume()
+        engineView.getMapAsync { map -> onEngineReady(map) }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        webView.layoutParams = params
-        addView(webView)
-
-        val settings: WebSettings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.allowFileAccess = true
-        settings.loadWithOverviewMode = true
-        settings.useWideViewPort = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-
-        webView.setBackgroundColor(Color.TRANSPARENT)
-        webView.webChromeClient = WebChromeClient()
-        webView.addJavascriptInterface(MapBridgeInterface(), "siroBridge")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-            }
+    private fun onEngineReady(map: MapLibreMap) {
+        engine = map
+        val start = controller.cameraPosition
+        map.setCameraPosition(
+            org.maplibre.android.camera.CameraPosition.Builder()
+                .target(org.maplibre.android.geometry.LatLng(start.target.latitude, start.target.longitude))
+                .zoom(start.zoom.toDouble())
+                .tilt(start.tilt.toDouble())
+                .bearing(start.bearing.toDouble())
+                .build()
+        )
+        map.addOnCameraIdleListener { reportCamera(map) }
+        map.addOnMapClickListener { point ->
+            controller.onMapClickListener?.invoke(LatLng(point.latitude, point.longitude))
+            true
         }
-
-        loadMapHtml()
+        loadStyle(map, currentStyle)
     }
 
-    private fun loadMapHtml() {
-        val initialLat = controller.cameraPosition.target.latitude
-        val initialLng = controller.cameraPosition.target.longitude
-        val initialZoom = controller.cameraPosition.zoom
-        val initialPitch = controller.cameraPosition.tilt
-        val initialBearing = controller.cameraPosition.bearing
-        val styleUrl = SiroStyles.TERRAIN
-
-        val html = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="utf-8" />
-                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-                <title>Siro Maps Android</title>
-                <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-                <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
-                <style>
-                    html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: #101014; }
-                    .marker-pin {
-                        width: 32px;
-                        height: 32px;
-                        border-radius: 50% 50% 50% 0;
-                        background: #0071E3;
-                        position: absolute;
-                        transform: rotate(-45deg);
-                        left: 50%;
-                        top: 50%;
-                        margin: -16px 0 0 -16px;
-                        box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-                        border: 2px solid #ffffff;
-                    }
-                </style>
-            </head>
-            <body>
-                <div id="map"></div>
-                <script>
-                    var map = new maplibregl.Map({
-                        container: 'map',
-                        style: '$styleUrl',
-                        center: [$initialLng, $initialLat],
-                        zoom: $initialZoom,
-                        pitch: $initialPitch,
-                        bearing: $initialBearing,
-                        attributionControl: false,
-                        // بوابة البلاطات ترفض طلب WebView بلا مفتاح (401) لطبقات الأماكن، فنضيفه لنطاقاتنا فقط
-                        transformRequest: function (url) {
-                            var k = ${org.json.JSONObject.quote(SiroMaps.apiKey)};
-                            if (k && /^https:\/\/[^\/]*intaleqapp\.com\//.test(url) && !/[?&](key|api_key)=/.test(url)) {
-                                return { url: url + (url.indexOf('?') >= 0 ? '&' : '?') + 'key=' + encodeURIComponent(k) };
-                            }
-                            return { url: url };
-                        }
-                    });
-
-                    var activeMarkers = {};
-
-                    map.on('load', function() {
-                        if (window.siroBridge) {
-                            window.siroBridge.onMapReady();
-                        }
-                    });
-
-                    map.on('click', function(e) {
-                        if (window.siroBridge) {
-                            window.siroBridge.onMapClick(e.lngLat.lat, e.lngLat.lng);
-                        }
-                    });
-
-                    map.on('moveend', function() {
-                        var c = map.getCenter();
-                        if (window.siroBridge) {
-                            window.siroBridge.onCameraMove(c.lat, c.lng, map.getZoom(), map.getPitch(), map.getBearing());
-                        }
-                    });
-
-                    function setMapStyle(styleUrl) {
-                        map.setStyle(styleUrl);
-                    }
-
-                    function set3D(enabled) {
-                        if (enabled) {
-                            map.easeTo({ pitch: 65, bearing: -35, duration: 1200 });
-                        } else {
-                            map.easeTo({ pitch: 0, bearing: 0, duration: 1000 });
-                        }
-                    }
-
-                    function animateTo(lat, lng, zoom, pitch, bearing) {
-                        var opt = { center: [lng, lat], duration: 1200 };
-                        if (zoom !== null && zoom !== undefined) opt.zoom = zoom;
-                        if (pitch !== null && pitch !== undefined) opt.pitch = pitch;
-                        if (bearing !== null && bearing !== undefined) opt.bearing = bearing;
-                        map.flyTo(opt);
-                    }
-
-                    function addMarker(id, lat, lng, title) {
-                        if (activeMarkers[id]) {
-                            activeMarkers[id].remove();
-                        }
-                        var el = document.createElement('div');
-                        el.className = 'marker-pin';
-                        var m = new maplibregl.Marker({ element: el })
-                            .setLngLat([lng, lat])
-                            .addTo(map);
-                        if (title) {
-                            var popup = new maplibregl.Popup({ offset: 25 }).setText(title);
-                            m.setPopup(popup);
-                        }
-                        activeMarkers[id] = m;
-                    }
-
-                    function clearMarkers() {
-                        for (var k in activeMarkers) {
-                            activeMarkers[k].remove();
-                        }
-                        activeMarkers = {};
-                    }
-                </script>
-            </body>
-            </html>
-        """.trimIndent()
-
-        webView.loadDataWithBaseURL(SiroMaps.baseUrl, html, "text/html", "UTF-8", null)
+    private fun loadStyle(map: MapLibreMap, url: String) {
+        styleLoaded = false
+        map.setStyle(url) { style -> setupStyle(style) }
     }
 
-    private inner class MapBridgeInterface {
-        @JavascriptInterface
-        fun onMapReady() {
-            post {
-                isMapLoaded = true
-                for (cb in pendingCallbacks) {
-                    cb(controller)
-                }
-                pendingCallbacks.clear()
-            }
-        }
+    /** Runs after every style load (the engine drops sources and layers when the style changes). */
+    private fun setupStyle(style: Style) {
+        style.addImage(PIN_IMAGE, pinBitmap())
+        style.addSource(GeoJsonSource(MARKER_SOURCE))
+        style.addLayer(
+            SymbolLayer(MARKER_LAYER, MARKER_SOURCE).withProperties(
+                PropertyFactory.iconImage(PIN_IMAGE),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.textField(Expression.get("title")),
+                PropertyFactory.textOffset(arrayOf(0f, 1.4f)),
+                PropertyFactory.textAnchor("top")
+            )
+        )
+        styleLoaded = true
+        refreshMarkers()
 
-        @JavascriptInterface
-        fun onMapClick(lat: Double, lng: Double) {
-            post {
-                val point = LatLng(lat, lng)
-                controller.onMapClickListener?.invoke(point)
-            }
+        val map = engine
+        if (map != null) {
+            val queued = whenReady.toList()
+            whenReady.clear()
+            queued.forEach { it(map) }
         }
+        if (readyCallbacks.isNotEmpty()) {
+            val callbacks = readyCallbacks.toList()
+            readyCallbacks.clear()
+            callbacks.forEach { it(controller) }
+        }
+    }
 
-        @JavascriptInterface
-        fun onCameraMove(lat: Double, lng: Double, zoom: Double, pitch: Double, bearing: Double) {
-            post {
-                try {
-                    com.siro.maps.service.SiroTelemetryService.instance.recordPosition(
-                        latitude = lat,
-                        longitude = lng,
-                        speedKmH = 0.0,
-                        heading = bearing
-                    )
-                } catch (t: Throwable) {
-                    // Fail silently
-                }
-                val pos = CameraPosition(
-                    target = LatLng(lat, lng),
-                    zoom = zoom.toFloat(),
-                    tilt = pitch.toFloat(),
-                    bearing = bearing.toFloat()
-                )
-                controller.onCameraMoveListener?.invoke(pos)
+    /** Runs [block] now when the style is loaded, else once it is. */
+    private fun withMap(block: (MapLibreMap) -> Unit) {
+        val map = engine
+        if (map != null && styleLoaded) block(map) else whenReady.add(block)
+    }
+
+    private fun refreshMarkers() {
+        val style = engine?.style ?: return
+        val source = style.getSourceAs<GeoJsonSource>(MARKER_SOURCE) ?: return
+        val features = markers.map { (id, marker) ->
+            Feature.fromGeometry(Point.fromLngLat(marker.first.longitude, marker.first.latitude)).also {
+                it.addStringProperty("id", id)
+                it.addStringProperty("title", marker.second ?: "")
             }
         }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    private fun reportCamera(map: MapLibreMap) {
+        val p = map.cameraPosition
+        val target = p.target ?: return
+        try {
+            SiroTelemetryService.instance.recordPosition(
+                latitude = target.latitude,
+                longitude = target.longitude,
+                speedKmH = 0.0,
+                heading = p.bearing
+            )
+        } catch (_: Throwable) {
+            // telemetry never blocks the map
+        }
+        controller.onCameraMoveListener?.invoke(
+            CameraPosition(
+                target = LatLng(target.latitude, target.longitude),
+                zoom = p.zoom.toFloat(),
+                tilt = p.tilt.toFloat(),
+                bearing = p.bearing.toFloat()
+            )
+        )
+        controller.onCameraIdleListener?.invoke()
+    }
+
+    private fun pinBitmap(): Bitmap {
+        val size = 64
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val c = size / 2f
+        paint.color = Color.parseColor("#0071E3")
+        canvas.drawCircle(c, c, c - 4f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 5f
+        paint.color = Color.WHITE
+        canvas.drawCircle(c, c, c - 4f, paint)
+        return bitmap
+    }
+
+    // ── Lifecycle (forward these from the host) ─────────────────────────────
+
+    fun onStart() = engineView.onStart()
+    fun onResume() = engineView.onResume()
+    fun onPause() = engineView.onPause()
+    fun onStop() = engineView.onStop()
+    fun onLowMemory() = engineView.onLowMemory()
+    fun onSaveInstanceState(outState: Bundle) = engineView.onSaveInstanceState(outState)
+
+    fun onDestroy() {
+        whenReady.clear()
+        readyCallbacks.clear()
+        markers.clear()
+        engineView.onDestroy()
     }
 
     // ── Public API ──────────────────────────────────────────────────────────
 
     fun getMapAsync(callback: (SiroMapController) -> Unit) {
-        if (isMapLoaded) {
-            callback(controller)
-        } else {
-            pendingCallbacks.add(callback)
-        }
+        if (styleLoaded) callback(controller) else readyCallbacks.add(callback)
     }
 
     fun getMapAsync(callback: OnMapReadyCallback) {
@@ -263,11 +220,18 @@ class SiroMapView @JvmOverloads constructor(
 
     fun set3DMode(enabled: Boolean) {
         this.is3DEnabled = enabled
-        evaluateJs("set3D(${if (enabled) "true" else "false"});")
+        withMap { map ->
+            val pos = org.maplibre.android.camera.CameraPosition.Builder()
+                .tilt(if (enabled) 65.0 else 0.0)
+                .bearing(if (enabled) -35.0 else 0.0)
+                .build()
+            map.easeCamera(CameraUpdateFactory.newCameraPosition(pos), 1200)
+        }
     }
 
     fun setStyle(styleUrl: String) {
-        evaluateJs("setMapStyle('$styleUrl');")
+        currentStyle = styleUrl
+        engine?.let { loadStyle(it, styleUrl) }
     }
 
     fun setMapType(mapType: SiroMapType) {
@@ -281,35 +245,66 @@ class SiroMapView @JvmOverloads constructor(
     }
 
     fun animateCamera(target: LatLng, zoom: Float? = null, pitch: Float? = null, bearing: Float? = null) {
-        val zoomStr = zoom?.toString() ?: "null"
-        val pitchStr = pitch?.toString() ?: "null"
-        val bearingStr = bearing?.toString() ?: "null"
-        evaluateJs("animateTo(${target.latitude}, ${target.longitude}, $zoomStr, $pitchStr, $bearingStr);")
-    }
-
-    fun addMarker(id: String, position: LatLng, title: String? = null) {
-        val escapedTitle = title?.replace("'", "\\'") ?: ""
-        evaluateJs("addMarker('$id', ${position.latitude}, ${position.longitude}, '$escapedTitle');")
-    }
-
-    fun clearMarkers() {
-        evaluateJs("clearMarkers();")
-    }
-
-    private fun evaluateJs(script: String) {
-        post {
-            webView.evaluateJavascript(script, null)
+        withMap { map ->
+            val builder = org.maplibre.android.camera.CameraPosition.Builder()
+                .target(org.maplibre.android.geometry.LatLng(target.latitude, target.longitude))
+            zoom?.let { builder.zoom(it.toDouble()) }
+            pitch?.let { builder.tilt(it.toDouble()) }
+            bearing?.let { builder.bearing(it.toDouble()) }
+            map.easeCamera(CameraUpdateFactory.newCameraPosition(builder.build()), 1200)
         }
     }
 
-    fun onDestroy() {
-        webView.destroy()
+    fun addMarker(id: String, position: LatLng, title: String? = null) {
+        markers[id] = position to title
+        refreshMarkers()
     }
+
+    fun clearMarkers() {
+        markers.clear()
+        refreshMarkers()
+    }
+
+    private companion object {
+        const val PIN_IMAGE = "siro-pin"
+        const val MARKER_SOURCE = "siro-markers"
+        const val MARKER_LAYER = "siro-markers-layer"
+    }
+}
+
+/**
+ * Sends the Siro key with requests to Siro's own hosts (tiles and places), the way the old WebView
+ * did. Keys are never added to other hosts.
+ */
+internal object SiroNetwork {
+    private var installed = false
+
+    @Synchronized
+    fun install() {
+        if (installed) return
+        installed = true
+        val client = OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                val key = SiroMaps.apiKey
+                val needsKey = key.isNotEmpty() && isSiroHost(url.host) &&
+                    url.queryParameter("key") == null && url.queryParameter("api_key") == null
+                if (needsKey) {
+                    chain.proceed(request.newBuilder().url(url.newBuilder().addQueryParameter("key", key).build()).build())
+                } else {
+                    chain.proceed(request)
+                }
+            }
+            .build()
+        HttpRequestUtil.setOkHttpClient(client)
+    }
+
+    private fun isSiroHost(host: String): Boolean =
+        host == "intaleqapp.com" || host.endsWith(".intaleqapp.com")
 }
 
 /**
  * Backward compatibility typealias matching Google Maps Android SDK.
  */
 typealias MapView = SiroMapView
-
-
