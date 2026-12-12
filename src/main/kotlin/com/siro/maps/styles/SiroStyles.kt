@@ -40,6 +40,18 @@ object SiroStyles {
             return "${SiroMaps.baseUrl}/style-tourism.json$keyParam"
         }
 
+    val DAWN: String
+        get() {
+            val keyParam = if (SiroMaps.apiKey.isNotEmpty()) "?key=${SiroMaps.apiKey}" else ""
+            return "${SiroMaps.baseUrl}/style-dawn.json$keyParam"
+        }
+
+    val DUSK: String
+        get() {
+            val keyParam = if (SiroMaps.apiKey.isNotEmpty()) "?key=${SiroMaps.apiKey}" else ""
+            return "${SiroMaps.baseUrl}/style-dusk.json$keyParam"
+        }
+
     val TERRAIN: String
         get() {
             val keyParam = if (SiroMaps.apiKey.isNotEmpty()) "?key=${SiroMaps.apiKey}" else ""
