@@ -30,7 +30,7 @@ In your app module `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Hamza-Ayed:siro_map_android:v1.2.0")
+    implementation("com.github.Hamza-Ayed:siro_map_android:v1.4.0")
 }
 ```
 
