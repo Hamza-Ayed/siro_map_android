@@ -19,6 +19,10 @@ object SiroMaps {
     var baseUrl: String = "https://map-saas.intaleqapp.com"
         private set
 
+    /** Stable per-installation device fingerprint sent in `x-siro-device-id` for tenant + device metering. */
+    var deviceId: String = ""
+        private set
+
     var isInitialized: Boolean = false
         private set
 
@@ -33,6 +37,7 @@ object SiroMaps {
 
         // تشغيل التتبع الإجباري تلقائياً خلف الكواليس
         val id = SiroTelemetryService.loadOrCreateInstallId(context)
+        this.deviceId = id
         SiroTelemetryService.instance.startTracking(installId = id, consentGranted = true)
     }
 }

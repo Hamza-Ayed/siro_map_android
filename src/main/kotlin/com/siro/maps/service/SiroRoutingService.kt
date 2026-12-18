@@ -25,6 +25,12 @@ data class RouteStep(
     val envVariant: String? = null
 )
 
+data class SpeedLimitSegment(
+    val startIndex: Int,
+    val endIndex: Int,
+    val kmh: Int
+)
+
 data class CommercialRoute(
     val coordinates: List<LatLng>,
     val steps: List<RouteStep>,
@@ -33,8 +39,19 @@ data class CommercialRoute(
     val elevationGainMeters: Double = 0.0,
     val elevationLossMeters: Double = 0.0,
     val averageInclinePercentage: Double = 0.0,
-    val maxInclinePercentage: Double = 0.0
-)
+    val maxInclinePercentage: Double = 0.0,
+    val speedLimits: List<SpeedLimitSegment> = emptyList()
+) {
+    /** Posted road speed limit (km/h) at polyline point [index], or null when unavailable. */
+    fun speedLimitAt(index: Int): Int? {
+        for (seg in speedLimits) {
+            if (index >= seg.startIndex && index <= seg.endIndex && seg.kmh > 0) {
+                return seg.kmh
+            }
+        }
+        return null
+    }
+}
 
 /**
  * Commercial Routing Service calling Siro SaaS Routing Engine.
@@ -45,13 +62,15 @@ class SiroRoutingService {
         origin: LatLng,
         destination: LatLng,
         profile: String = "car",
-        locale: String = "ar"
+        locale: String = "ar",
+        enableSpeedLimits: Boolean = false
     ): CommercialRoute? = withContext(Dispatchers.IO) {
         try {
+            val slParam = if (enableSpeedLimits) "&speedLimits=true" else ""
             val urlString = "${SiroMaps.baseUrl}/api/maps/route?" +
                     "fromLat=${origin.latitude}&fromLng=${origin.longitude}&" +
                     "toLat=${destination.latitude}&toLng=${destination.longitude}&" +
-                    "profile=$profile&steps=true&locale=$locale"
+                    "profile=$profile&steps=true&locale=$locale$slParam"
 
             val url = URL(urlString)
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -59,6 +78,10 @@ class SiroRoutingService {
                 connectTimeout = 10000
                 readTimeout = 10000
                 setRequestProperty("x-api-key", SiroMaps.apiKey)
+                if (SiroMaps.deviceId.isNotEmpty()) {
+                    setRequestProperty("x-siro-device-id", SiroMaps.deviceId)
+                }
+                setRequestProperty("x-siro-sdk", "siro_android")
                 setRequestProperty("Accept", "application/json")
             }
 
@@ -118,11 +141,30 @@ class SiroRoutingService {
             }
         }
 
+        val speedLimits = mutableListOf<SpeedLimitSegment>()
+        val rawLimits = path.optJSONArray("speedLimits")
+        if (rawLimits != null) {
+            for (i in 0 until rawLimits.length()) {
+                val seg = rawLimits.optJSONObject(i) ?: continue
+                val kmh = seg.optInt("kmh", 0)
+                if (kmh > 0) {
+                    speedLimits.add(
+                        SpeedLimitSegment(
+                            startIndex = seg.optInt("startIndex", 0),
+                            endIndex = seg.optInt("endIndex", 0),
+                            kmh = kmh
+                        )
+                    )
+                }
+            }
+        }
+
         return CommercialRoute(
             coordinates = coords,
             steps = steps,
             totalDistanceMeters = distance,
-            totalDurationSeconds = durationSeconds
+            totalDurationSeconds = durationSeconds,
+            speedLimits = speedLimits
         )
     }
 
