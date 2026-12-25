@@ -58,7 +58,7 @@ afterEvaluate {
                 from(components["release"])
                 groupId = "com.github.Hamza-Ayed"
                 artifactId = "siro_map_android"
-                version = "1.4.0"
+                version = "1.5.0"
 
                 pom {
                     name.set("Siro Maps Android SDK")

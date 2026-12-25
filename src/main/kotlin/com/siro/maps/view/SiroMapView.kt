@@ -21,6 +21,7 @@ import com.siro.maps.camera.CameraPosition
 import com.siro.maps.model.LatLng
 import com.siro.maps.service.SiroTelemetryService
 import com.siro.maps.styles.SiroMapType
+import com.siro.maps.styles.SiroStyleLoader
 import com.siro.maps.styles.SiroStyles
 import okhttp3.OkHttpClient
 import org.maplibre.android.MapLibre
@@ -103,7 +104,19 @@ class SiroMapView @JvmOverloads constructor(
 
     private fun loadStyle(map: MapLibreMap, url: String) {
         styleLoaded = false
-        map.setStyle(url) { style -> setupStyle(style) }
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            SiroStyleLoader.resolve(context, url) { json ->
+                post {
+                    if (json != null) {
+                        map.setStyle(Style.Builder().fromJson(json)) { style -> setupStyle(style) }
+                    } else {
+                        map.setStyle(url) { style -> setupStyle(style) }
+                    }
+                }
+            }
+        } else {
+            map.setStyle(url) { style -> setupStyle(style) }
+        }
     }
 
     /** Runs after every style load (the engine drops sources and layers when the style changes). */
